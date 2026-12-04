@@ -260,7 +260,7 @@ wasm speed, under unmodified binaries with a real MMU.
 | Approach | Kernel | User space | MMU |
 | --- | --- | --- | --- |
 | Whole-machine emulators (v86, JSLinux, container2wasm, QEMU's wasm build) | Linux, emulated | unmodified, emulated | emulated |
-| Syscall emulators | none: a runtime reimplements the syscalls | unmodified, emulated | the runtime's own |
+| Syscall emulators (WebVM / CheerpX) | none: a runtime reimplements the syscalls | unmodified, emulated | the runtime's own |
 | POSIX runtimes for wasm (Wasmer WASIX, WebContainers, BrowserPod) | none: a runtime provides the syscalls | rebuilt for wasm, or JavaScript | none |
 | Linux without an MMU (linux-wasm, tombl/linux, WasmLinux (LKL)) | Linux, native wasm | rebuilt for wasm | none |
 | **unkernel** | **Linux, native wasm** | **unmodified aarch64, emulated** | **real page tables** |
@@ -492,7 +492,8 @@ executable `/usr/local/sbin/kw-init` or `/sbin/init` that runs
 `exec()`, `spawn()` and mounts; both come from the base, laid over the
 image), plus `/usr/lib/kw-distro` (a name of `[a-z0-9]+`) for its changes
 to be kept on a data disk, and optionally an account `user` with `sudo`
-without a password (programs run as root without it). The build of the
+without a password (programs run as root without it, and the SDK logs a
+warning). The build of the
 released images (`guest/build.sh distro`, [guest/README.md](guest/README.md),
 Adding a distro) is the reference; those also carry a header that tells
 the SDK which part of the image a boot reads, to fetch it ahead over HTTP.
@@ -524,7 +525,9 @@ distro images programs run as the user `user` (uid 1000, in
 `/home/user`), who has `sudo` without a password; pass `user: "root"` (or
 another name or uid) to run as someone else. The default is the account
 `user` where the guest's `/etc/passwd` has one, and root otherwise: the
-base shell is root's, and so is an image of your own without that account.
+base shell is root's, and so is an image of your own without that account,
+for which the SDK logs one warning per kernel (through `log`) at the first
+program that names no `user`.
 
 A program gets a fixed environment, not a login shell's: the account's
 `HOME`, `USER`, `LOGNAME` and `SHELL`, a `PATH` of `/run/kw/bin`,
@@ -537,10 +540,12 @@ account's home unless `cwd` says otherwise. A program that cannot start
 rejects `exec()` and `spawn()` with a `PtyError` whose `code` is
 `"EREMOTE"` and whose message is the guest's: `kwtty: exec NAME: No such
 file or directory` (or `Permission denied`), `kwtty: chdir DIR: ...` for a
-bad `cwd`, `kwtty: no user NAME`. A program that starts and fails is not an
-error: `exec()` resolves with its `exitCode`. A guest that does not run
-unkernel's terminal server rejects with `ETIMEDOUT` after `timeout` (30 s
-by default).
+bad `cwd`, `kwtty: no user NAME`. Its `stage` (`"exec"`, `"chdir"` or
+`"user"`) and `guestCode` (the errno name, such as `"ENOENT"`, `"EACCES"`
+or `"ENOTDIR"`; none for an unknown user) say the same without parsing. A
+program that starts and fails is not an error: `exec()` resolves with its
+`exitCode`. A guest that does not run unkernel's terminal server rejects
+with `ETIMEDOUT` after `timeout` (30 s by default).
 
 On every distro image, `node`, `npm`, `npx`, `bun`, `bunx`, `uv`, `uvx`,
 `claude`, `opencode` and `fx` are shims at the end of `PATH` (a version the
@@ -941,17 +946,20 @@ round trip (about 2.5 ms) and guest code ran at the same speed in both
 modes. In worker mode a snapshot taken while host file systems are mounted
 needs `commit`.
 
-An SMP kernel boots on several CPUs with `cpus: 4` (at most 16, the
-kernel's limit), each CPU in a thread of its own on one shared memory. The
-bundled kernel carries the SMP kernel as a patch, which `createKernel()`
-applies when `cpus` is above 1, inline or in a worker. A kernel you pass as
-a `WebAssembly.Module` is used as it is, so compile it with
-`loadKernelModule(source, { smp: true })`; a kernel without SMP boots on one
-CPU and says so only in `log`. In browsers several CPUs need a cross-origin
-isolated page and `worker: true`, because a CPU blocks while it waits for
-another, which a page's main thread may not (without them the kernel boots
-on one CPU, again with a line in `log`); `webCpuBlocker()` says why it cannot,
-and `vm.stats().cpus` how many CPUs the kernel got.
+An SMP kernel boots on several CPUs with `cpus: 4` (at most `MAX_CPUS`,
+16, the kernel's limit), each CPU in a thread of its own on one shared
+memory. The bundled kernel carries the SMP kernel as a patch, which
+`createKernel()` applies when `cpus` is above 1, inline or in a worker. A
+kernel you pass as a `WebAssembly.Module` is used as it is, so compile it
+with `loadKernelModule(source, { smp: true })`. In browsers several CPUs
+need a cross-origin isolated page and `worker: true`, because a CPU blocks
+while it waits for another, which a page's main thread may not;
+`webCpuBlocker()` says why a page cannot. A kernel that cannot have the
+CPUs asked for (more than `MAX_CPUS`, a kernel without SMP, a thread that
+cannot start CPU threads) boots anyway, with a line in `log`:
+`vm.stats().cpus` is the number the guest runs on, and
+`vm.stats().cpuLimit` is then `{ requested, reason }`, with a reason such
+as `"max"`, `"module-not-smp"` or `"not-isolated"`.
 
 On a server, `worker: true` keeps the event loop free at no cost in speed,
 and `cpus: 4` gets most of what more CPUs give (about 3x on parallel work;
@@ -994,6 +1002,12 @@ guest memory, and `/tmp`, `/run` and `/dev/shm` are memory too, with or
 without one: each is a tmpfs capped at half the guest's memory, and they
 share it. For more scratch space, raise `memoryMiB`, or attach a data disk
 and write outside `/tmp`.
+
+Guest address-space layout randomisation (ASLR) is off by default: the
+bundled initramfs sets `kernel.randomize_va_space` to 0, so a program gets
+the same addresses in every run, which kwemu runs faster (it reuses code
+compiled by earlier processes) and more evenly.
+`aslr: true` (the CLI's `--aslr`) turns it on.
 
 The SDK has some limits, on top of the kernel's [known
 limits](#-known-limits). There is no guest agent beyond terminal sessions, so

@@ -158,8 +158,9 @@ depends only on pc, the ops, cpu-relative offsets and block-table
 positions, never on host addresses or generations: a revalidated block
 keeps its code, a re-decoded one frees it. Modules use MVP instructions
 plus memory64, and fixed-width SIMD only when the host offers it (and
-relaxed SIMD's fused multiply-adds only where the host found them fused).
-Wide multiply requires host support for both signed and unsigned forms.
+relaxed SIMD's fused multiply-adds only where the host found them fused),
+and wide arithmetic's `i64.mul_wide_s`/`i64.mul_wide_u` only where the
+host compiles both.
 
 **When.** After a block has retired 2^17 interpreted instructions,
 counted per entry and per self-loop pass. The countdown lives in the

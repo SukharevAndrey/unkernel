@@ -243,9 +243,9 @@ export function jitTail(): boolean {
 function hostEnv(name: string): string | undefined {
 	return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name];
 }
-/** The engine compiles both i64.mul_wide_s and i64.mul_wide_u. */
+/** The engine compiles both i64.mul_wide_s and i64.mul_wide_u: kwemu may emit them for UMULH and SMULH. */
 const CAP_WIDE_MUL = 1024;
-// A function that uses both wide multiplies and drops both results of each.
+/** A module whose function runs i64.mul_wide_s and i64.mul_wide_u (wide arithmetic) and drops both results of each. */
 const WIDE_MUL_PROBE = new Uint8Array([
 	0, 97, 115, 109, 1, 0, 0, 0,
 	1, 4, 1, 96, 0, 0,
@@ -254,7 +254,7 @@ const WIDE_MUL_PROBE = new Uint8Array([
 	66, 0, 66, 0, 0xfc, 0x15, 26, 26,
 	66, 0, 66, 0, 0xfc, 0x16, 26, 26, 11,
 ]);
-
+/** Whether this engine compiles Wasm wide multiply (cap bit 10; Node 24 does not). */
 export function jitWideMul(): boolean {
 	try {
 		return WebAssembly.validate(WIDE_MUL_PROBE);
@@ -330,6 +330,7 @@ export class JitHost {
 	#fma: boolean | undefined;
 	/** The engine has cheap tail calls (asked once, like #simd). */
 	#tail: boolean | undefined;
+	/** The engine compiles wide multiply (asked once, like #simd). */
 	#wideMul: boolean | undefined;
 	#buf: number | undefined;
 	/** The compiles were judged slow (COST_SLOW_US_PER_KIB). */

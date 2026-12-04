@@ -82,6 +82,7 @@ pub const Kind = enum(u8) {
     cvtz,
     /// FCVTAS/FCVTAU Wd, Sn (nearest with ties away).
     cvta,
+    /// Wd = Dn truncated modulo 2^32, NZCV = 0Z00 (FJCVTZS; JSCVT only)
     fjcvtzs,
     /// Dd = Sn (h 0) or Sd = Dn (h 1) (FCVT)
     fcvt,

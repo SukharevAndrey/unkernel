@@ -56,7 +56,10 @@ block is shaped is the ISA's (a64/tier.md).
   256 fills lets a full flush clear only those (why this size and the
   log: Numbers, The data TLB). Two hot pages whose page numbers are
   equal modulo 16384 evict each other on every access (Numbers, Variance
-  between runs).
+  between runs). With guest ASLR off the kernel keeps the top of a
+  process's stack and of its mmap area an odd multiple of half that span
+  apart (kernel.md, arm64 user ABI, Address space): a change of `dtlb_n`
+  changes its `KW_DTLB_SPAN`.
 - **Ops.** The op arena is an array of 16-byte slots (`kwemu.Slot`) the
   ISA views as its own op type (`Cpu.opArena`). One guest instruction is
   one op, so an op index is a count of retired instructions; what the ISA
@@ -88,7 +91,14 @@ block is shaped is the ISA's (a64/tier.md).
   page to write-TLB entries (`WRmap`) finds its entries without a scan of
   the write TLB. A page that finds its set full takes the way of another page,
   whose generations are retired, so its blocks revalidate (and mark again)
-  before they run. A store into a marked chunk retires the page's
+  before they run. A page whose stores missed its marked chunks 255 times
+  since it was last checked loses its marks if no exec-TLB entry maps it
+  (then none of its blocks is valid, and each marks again when it is
+  revalidated): a frame that held code of an unmapped mapping or of a
+  process that exited would otherwise send every store into it, as a stack or
+  data, down the slow path, and from compiled code back to `run`. A nursery
+  reset marks only tenured blocks valid under the current fill of their
+  page. A store into a marked chunk retires the page's
   generations and ends the block, so self-modifying code takes effect at
   the next instruction. Code changed by another CPU:
   a64/tier.md, Coherence.
@@ -163,7 +173,9 @@ depends only on pc, the ops, cpu-relative offsets and block-table
 positions, never on host addresses or generations: a revalidated block
 keeps its code, a re-decoded one frees it. Modules use MVP instructions
 plus memory64, and fixed-width SIMD only when the host offers it (and
-relaxed SIMD's fused multiply-adds only where the host found them fused).
+relaxed SIMD's fused multiply-adds only where the host found them fused),
+and wide arithmetic's `i64.mul_wide_s`/`i64.mul_wide_u` only where the
+host compiles both.
 
 **When.** After a block has retired 2^17 interpreted instructions,
 counted per entry and per self-loop pass. The countdown lives in the
@@ -219,7 +231,9 @@ names the member a region left from.
   both, `member_op` the low 16 bits of each member's op index.
 - **Membership.** When a block gets hot, `compile` takes it, the members
   of an open region of the same virtual page that has room (that region
-  is replaced), the blocks of that page that could be members and have
+  is replaced; with chaining, only regions with one live home or stale
+  code in the block's slot qualify),
+  the blocks of that page that could be members and have
   counted at least a quarter of the threshold (`pageWarm`, which probes
   every pc of the page; without it most of them got hot later, one at a
   time, and each compiled the region again to join it), then
@@ -397,7 +411,7 @@ These imports exist only with `-Dkwemu-jit`. The kernel host is
 
 | Import | |
 | --- | --- |
-| `kw_host_jit_caps() -> u32` | Called once from `kw_cpu_init`, by each CPU on its own host. Bit 0 = JIT available (0: never compile). Bit 1 = 32-bit memory (lowered kernel: the code imports a 32-bit `env.memory` and wraps addresses). Bit 2 = eager. Bit 3 = shared memory (the code declares `env.memory` shared, with a maximum of 65536 pages for memory32 and 262144 for memory64, and reads `*irqp` atomically; set when the kernel's memory is a SharedArrayBuffer). Bit 4 = the host passes the kernel's function table as `env.table` (A64 calls its interpreter through it; `jit.ts` always sets it). Bit 5 = the engine compiles fixed-width SIMD (`jit.ts` sets it when `WebAssembly.validate` accepts a small SIMD module; the test host unless `KWEMU_JIT_SIMD=0`). Bit 6 (only with bit 5) = the engine compiles relaxed SIMD and its f32x4/f64x2 `relaxed_madd`/`relaxed_nmadd` are fused here (both hosts set it after a start-up probe whose operands give 2^-54 and 2^-24 fused and 0 unfused: V8 on an x86-64 without FMA3 is unfused, Safari 27.2 has no relaxed SIMD; the test host unless `KWEMU_JIT_FMA=0`). Bit 7 = tail calls pay on the engine (`jit.ts` `jitTail()`: they validate and the engine is not JavaScriptCore on a phone or in Bun; `KW_JIT_TAIL=1` or `0` answers instead; the test host unless `KWEMU_JIT_TAIL=0`). Bit 8 = regions in module format v2 (`jit.ts` with `KW_JIT_V2=1`, the test host with `KWEMU_JIT_V2=1`). Bit 9 = chaining, with bits 4 and 7 (`jit.ts` unless `KW_JIT_CHAIN=0`, the test host with `KWEMU_JIT_CHAIN=1`). |
+| `kw_host_jit_caps() -> u32` | Called once from `kw_cpu_init`, by each CPU on its own host. Bit 0 = JIT available (0: never compile). Bit 1 = 32-bit memory (lowered kernel: the code imports a 32-bit `env.memory` and wraps addresses). Bit 2 = eager. Bit 3 = shared memory (the code declares `env.memory` shared, with a maximum of 65536 pages for memory32 and 262144 for memory64, and reads `*irqp` atomically; set when the kernel's memory is a SharedArrayBuffer). Bit 4 = the host passes the kernel's function table as `env.table` (A64 calls its interpreter through it; `jit.ts` always sets it). Bit 5 = the engine compiles fixed-width SIMD (`jit.ts` sets it when `WebAssembly.validate` accepts a small SIMD module; the test host unless `KWEMU_JIT_SIMD=0`). Bit 6 (only with bit 5) = the engine compiles relaxed SIMD and its f32x4/f64x2 `relaxed_madd`/`relaxed_nmadd` are fused here (both hosts set it after a start-up probe whose operands give 2^-54 and 2^-24 fused and 0 unfused: V8 on an x86-64 without FMA3 is unfused, Safari 27.2 has no relaxed SIMD; the test host unless `KWEMU_JIT_FMA=0`). Bit 7 = tail calls pay on the engine (`jit.ts` `jitTail()`: they validate and the engine is not JavaScriptCore on a phone or in Bun; `KW_JIT_TAIL=1` or `0` answers instead; the test host unless `KWEMU_JIT_TAIL=0`). Bit 8 = regions in module format v2 (`jit.ts` with `KW_JIT_V2=1`, the test host with `KWEMU_JIT_V2=1`). Bit 9 = chaining, with bits 4 and 7 (`jit.ts` unless `KW_JIT_CHAIN=0`, the test host with `KWEMU_JIT_CHAIN=1`). Bit 10 = wide multiply (each host validates a module containing both `i64.mul_wide_s` and `i64.mul_wide_u`). |
 | `kw_host_jit_compile(ptr, len, slot, flags) -> i32` | Compile the module at `ptr` (imports `env.memory`, maybe `env.table`, exports `f`) synchronously with `new WebAssembly.Module` and `table.set` its `f` into `slot` (a BigInt for table64). 0 = installed, < 0 = failed (slot untouched, that block is never compiled), > 0 = installed, and the threshold of blocks decoded from now on is the built-in one times 2^(result - 1), at most one step up (`jit.ts`: 2 while its compiles are slow, else 1; kwemu.md When; the test host always 0). `flags` bit 0: `f(0, 0, 0, 0)` returns at once, and the host calls it once so V8 compiles it inside the compile window. |
 | `kw_host_jit_free(slot)` | Put back the stub that was there before the first compile, and drop the module. |
 
@@ -414,13 +428,22 @@ their GC runs, and a module costs more memory than the GC is told about
 (JavaScriptCore counts the kernel's wasm memory in its heap, so with 512
 MiB of RAM it waits for about 3 GB of further allocation; V8 in Chromium
 waits for about as much as the external memory it holds; Node for 64
-MiB). So `jit.ts` tracks modules with a FinalizationRegistry. While 256 or
-more freed modules are uncollected (`RETAINED_NUDGE`), it allocates and
-detaches an ArrayBuffer on every compile (not on a free, which is outside
-the compile window). The nudge starts at 64 MiB, doubles up to 4 GiB
+MiB). So `jit.ts` tracks modules with a FinalizationRegistry on their
+instances, which the table's functions keep alive until a free
+(SpiderMonkey's instance does not keep its Module object alive, so a
+Module can be collected while its code is still in the table). While 256
+or more freed modules are uncollected (`RETAINED_NUDGE`), it allocates
+and detaches an ArrayBuffer on every compile (not on a free, which is
+outside the compile window). The nudge starts at 64 MiB, doubles up to 4 GiB
 whenever nudges have seen no collection for 250 ms, and halves when an
-allocation fails. At 2048 uncollected (`RETAINED_LIMIT`) it refuses
-compiles, and kwemu interprets those blocks. Measured 2026-11-13: a
+allocation fails. In SpiderMonkey (Firefox's user agent) the nudge is not
+detached: its collection runs at the next tenured allocation, which
+`transfer(0)` makes before it detaches, and would keep the nudge and set
+the next threshold to 1.5 times memory plus nudge, so that after two such
+collections even 4 GiB nudges led to none; undetached ones add up to the
+threshold and are garbage at the collection. At 2048 uncollected
+(`RETAINED_LIMIT`) it refuses compiles, and kwemu interprets those
+blocks. Measured 2026-11-13: a
 14,000-module WebKit session stays at most ~620 uncollected with no
 refusals but grows by about 50 MiB (unexplained); Chromium stays below
 700. Counters: `collected`, `retained`, `maxRetained`, `gcNudges`,

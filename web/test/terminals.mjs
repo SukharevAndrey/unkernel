@@ -64,7 +64,10 @@ export function terminalScenarios(base) {
 			await mouse("mouseReleased", x - 96, y - 61, 0);
 			await page.waitFor(`term.cols < ${before.cols} && term.rows < ${before.rows}`, "both grid dimensions fit after release");
 			const row = "parseFloat(getComputedStyle(term.element).getPropertyValue('--term-row-height'))";
-			assert.equal(await page.evaluate(`term.element.clientHeight === term.rows * ${row}`), true, "viewport fits whole rows");
+			// style.css rounds the height only under (pointer: fine), which Chromium's headless shell does not match.
+			if (await page.evaluate("matchMedia('(pointer: fine)').matches"))
+				assert.equal(await page.evaluate(`term.element.clientHeight === term.rows * ${row}`), true, "viewport fits whole rows");
+			else console.log("  (no fine pointer: the whole-rows height is not checked)");
 			const { out } = await page.run("stty size");
 			assert.equal(out, await page.evaluate("term.rows + ' ' + term.cols"), "guest tty fits the grid");
 		},

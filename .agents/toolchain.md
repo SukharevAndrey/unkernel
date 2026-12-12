@@ -22,8 +22,12 @@
   git -C vendor/src/llvm22 format-patch -N -o "$PWD/kernel/patches/llvm" llvmorg-22.1.8..HEAD
   ```
 
-  build.sh decides whether the patches are already applied by looking for
-  "linker scripts" in `git log -3`, so keep the subject of patch 0001.
+  build.sh applies each patch whose subject's first line is not in the
+  log after the pinned commit, so keep the subjects; one whose subject is
+  there with other content (`git patch-id`) stops it, with the reset to
+  run. It stamps the toolchain with the patches' checksum
+  (`vendor/toolchain/bin/.llvm-patches`): a kernel build rebuilds a
+  toolchain whose patches were added or changed since.
 - Kbuild runs everything through `kernel/tools/fake-llvm/llvm-wrapper.py`.
 
 ## Binaryen
@@ -87,5 +91,5 @@ so are shaderc 2026.4 and its glslang, SPIRV-Tools and SPIRV-Headers
 commits, from which `vk/glslc.sh` builds a host glslc (and installs the
 SPIR-V headers) into `vendor/toolchain/glslc` for
 `test/vk/guest/build-llama.sh` (`GLSLC=` names another). wterm
-(`@wterm/dom` and `@wterm/ghostty` 0.6.0, Apache-2.0) is an npm dependency
+(`@wterm/dom` and `@wterm/ghostty` 0.6.1, Apache-2.0) is an npm dependency
 of `web/`, pinned exactly and locked in `pnpm-lock.yaml` (see web.md).

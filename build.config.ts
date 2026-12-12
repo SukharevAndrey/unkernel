@@ -11,7 +11,8 @@
 //                                 with new URL("./unkernel.wasm", import.meta.url));
 //                                 no distro images (the Node entry and the CLI
 //                                 download them: js/node/distro-fetch.ts, which
-//                                 finds package.json with new URL("..", import.meta.url))
+//                                 finds package.json with
+//                                 new URL("..", String(import.meta.url)))
 //   vendor/build/gl-wasm/virgl.{mjs,wasm} -> dist/virgl.{mjs,wasm}
 //                                 the guest GL renderer (gl/wasm/build.sh; UNKERNEL_GL=dir
 //                                 takes another build): the web entry finds it with
@@ -108,7 +109,7 @@ const WORKER_MARK = "/*unkernel-worker:";
 const workerMark = (name: string) => `${WORKER_MARK}${name}*/`;
 
 // rolldown comes with obuild (not a direct dependency): resolve it from there.
-type RolldownChunk = { type: string; fileName: string; code?: string; imports?: string[]; dynamicImports?: string[] };
+type RolldownChunk = { type: string; fileName: string; code?: string; imports?: string[]; dynamicImports?: string[]; moduleIds: string[] };
 type Rolldown = (opts: Record<string, unknown>) => Promise<{
 	generate(o: Record<string, unknown>): Promise<{ output: RolldownChunk[] }>;
 	close(): Promise<void>;
@@ -185,6 +186,12 @@ async function bundleWorker(pkgDir: string, w: WorkerSpec, codes: Map<string, st
 	const chunk = output[0]!;
 	if (output.length !== 1 || chunk.type !== "chunk" || chunk.code === undefined)
 		throw new Error(`${entry}: expected one chunk, got ${output.map((o) => o.fileName).join(", ")}`);
+	if (w.name === "node" || w.name === "web") {
+		const ownerModules = new Set(["create-kernel.ts", "worker-host.ts", "gl.ts", "vk.ts", "va.ts"]
+			.map((f) => path.join(pkgDir, "js", "core", f)));
+		const carried = chunk.moduleIds.filter((id) => ownerModules.has(path.normalize(id)));
+		if (carried.length) throw new Error(`${entry}: the kernel worker contains owner modules: ${carried.map((id) => path.relative(pkgDir, id)).join(", ")}`);
+	}
 	const bad = [...chunk.imports ?? [], ...chunk.dynamicImports ?? []].filter((i) => !node || (!i.startsWith("node:") && !builtinModules.includes(i)));
 	if (bad.length) throw new Error(`${entry}: the worker bundle imports ${bad.join(", ")}; it may import ${node ? "only Node built-ins" : "nothing"}`);
 	if (chunk.code.includes("import.meta")) throw new Error(`${entry}: the worker bundle uses import.meta, which means nothing when it runs from a string`);
@@ -280,7 +287,7 @@ export default defineBuildConfig({
 				const code = await readFile(path.join(dist, entry), "utf8");
 				if (!code.includes(`new URL("./unkernel.wasm", import.meta.url)`))
 					throw new Error(`dist/${entry} does not locate unkernel.wasm next to itself`);
-				if (entry !== "web.mjs" && !code.includes(`new URL("..", import.meta.url)`))
+				if (entry !== "web.mjs" && !code.includes(`new URL("..", String(import.meta.url))`))
 					throw new Error(`dist/${entry} does not locate the package root (fetchDistro) from itself`);
 			}
 			const chunks = await readdir(path.join(dist, "_chunks")).catch(() => []);
@@ -289,7 +296,7 @@ export default defineBuildConfig({
 				codes.set(f, await readFile(path.join(dist, f), "utf8"));
 			for (const c of chunks.filter((f) => f.endsWith(".mjs"))) {
 				const code = await readFile(path.join(dist, "_chunks", c), "utf8");
-				if (code.includes(`new URL("./unkernel.wasm"`) || code.includes(`new URL("./virgl.mjs"`) || code.includes(`new URL("./virgl.wasm"`) || code.includes(`new URL("..", import.meta.url)`))
+				if (code.includes(`new URL("./unkernel.wasm"`) || code.includes(`new URL("./virgl.mjs"`) || code.includes(`new URL("./virgl.wasm"`) || code.includes(`new URL("..",`))
 					throw new Error(`dist/_chunks/${c} resolves unkernel.wasm, virgl.mjs, virgl.wasm or the package root itself (would resolve inside _chunks/)`);
 			}
 			// The Tailscale client loads only for net.tailscale: no entry, no chunk an entry imports

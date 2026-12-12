@@ -30,7 +30,7 @@ import { WTerm, type TerminalCore } from "@wterm/dom";
 import { prefetchApkIndexes } from "./apk.ts";
 import { usingFallback } from "./termcore.ts";
 import { AUTO_SUSPEND_HOLD_MS, AutoSuspend, AutoSuspendSkip, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, allowLeave, autoSuspendLabel, pageLeaving, quietStart, resumeAskedFor, resumeChoice, resumedNote, sessionRoom, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
-import { CPUS_ONCE_KEY, GL_DISTROS, INLINE_ONCE_KEY, REPO, UP_ONCE_KEY, dataSizeCap, vkAdapterBlocker } from "./config.ts";
+import { CPUS_ONCE_KEY, GL_DISTROS, INLINE_ONCE_KEY, REPO, UP_ONCE_KEY, dataSizeCap, swapCmdline, vkAdapterBlocker } from "./config.ts";
 import { OTHER_TAB, attachDataDisk, dataStores, detachDataDisk, diskLockFreed, downloadKwsparse, exportDataDisk, importDataDisk, resetDataDisk, resetOpfsDataDisk, runDataJob, storageState, acquireDiskLock, type DataAttach, type DiskLock } from "./data.ts";
 import { createDisplayUi } from "./display.ts";
 import { isPageChrome, ownsKeys } from "./focus.ts";
@@ -607,9 +607,11 @@ export function start(core?: TerminalCore): void {
 	};
 
 	// --- terminal -------------------------------------------------------------
-	// wterm renders the rows as DOM text in #term, which is also the scroll
-	// container, so scrolling (touch momentum, the scrollbar) is the browser's
-	// own. It sizes the grid to the element (autoResize, also when the font
+	// wterm renders #term, which is also the scroll container, so scrolling
+	// (touch momentum, the scrollbar) is the browser's own. Live output is
+	// painted on a WebGL2 canvas (TERM_OPTIONS); the DOM text stays for
+	// selection, search and screen readers, and catches up when output goes
+	// quiet. It sizes the grid to the element (autoResize, also when the font
 	// size changes) and onResize passes the size on to the guest tty.
 	const termEl = document.getElementById("term")!;
 	// wterm takes the row height from --term-row-height (it does not follow the font):
@@ -1756,9 +1758,12 @@ export function start(core?: TerminalCore): void {
 		const t0 = performance.now();
 		// The kernel downloads and compiles on this thread in both modes (the engine compiles
 		// off-thread while it streams), so it overlaps the terminal's start and, in worker
-		// mode, the data disk lock; the worker then gets the compiled Module.
+		// mode, the data disk lock; the worker then gets the compiled Module. From the HTTP cache
+		// without asking the server again: every kernel URL of the page names its content (a
+		// release's on the mirror, immutable; a build's hashed asset; the dev server's directory
+		// named by the bundle's hash), so a revalidation could only answer 304.
 		const load = (url: string) => {
-			const p = loadKernelModule(url, { what: "kernel", onProgress: onDownload }).catch((e: unknown) => {
+			const p = loadKernelModule(url, { what: "kernel", onProgress: onDownload, fetch: { cache: "default" } }).catch((e: unknown) => {
 				const compile = e instanceof BootError && e.stage === "compile";
 				throw tag(e, compile ? "compile" : "fetch", compile ? "compile" : "kernel");
 			});
@@ -1851,6 +1856,8 @@ export function start(core?: TerminalCore): void {
 		// and give its shells the session (wland --boot and kw-wayland.sh in the base's kw layer).
 		// This load's own kwshm, like kw.gl=1: a resume keeps the saved kernel's command line.
 		if (cfg.shm) cfg.cmdline += " kw.wayland=1";
+		// Swap: zram, or a file on the data disk behind zswap (the base's /init); a resume keeps the saved command line.
+		if (cfg.swap) cfg.cmdline += swapCmdline(cfg.swap, cfg.memMiB, cfg.dataSizeGiB);
 		if (distroOpening) {
 			try {
 				const { d, ms } = await distroOpening;
@@ -1980,7 +1987,7 @@ export function start(core?: TerminalCore): void {
 				// URL instead, absolute because the worker has no base of its own, and the
 				// worker downloads (from the HTTP cache) and compiles it.
 				const inWorker = (kernel: WebAssembly.Module | string) => createKernel({
-					...common, ...glDevices(), worker: true, kernel, compileInWorker: typeof kernel === "string",
+					...common, ...glDevices(), worker: true, kernel, compileInWorker: typeof kernel === "string", kernelFetch: { cache: "default" },
 					cpus: smp ? cfg.cpus : undefined, // the worker starts the other CPUs (js/web/cpu.ts)
 					shared: cfg.shared ? undefined : false, // shared memory where the page is cross-origin isolated (?shared=0: never)
 					disks: dataDisks as DiskSpec[], onDiskError: (_i, e) => saveError(e),
@@ -2055,6 +2062,7 @@ export function start(core?: TerminalCore): void {
 		void vm.exited.then(() => { vmExited = true; wasi?.close(); });
 		g.vm = vm;
 		KW.vm = vm;
+		KW.wasi = wasi;
 		// The desktop's machine (desktop.has(), machine$): it follows vm.exited, and the next boot's replaces it.
 		desktop.setMachine(vm);
 		// The Tailscale node's status (Settings, Network) and its Environment row, from its events.

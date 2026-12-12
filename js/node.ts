@@ -17,7 +17,8 @@
 // Nothing else imports this module (the CLI uses node/platform.ts), so the
 // URLs below stay relative to dist/node.mjs.
 
-import { createKernelOn, type CreateKernelOptions, type KernelHandle, type KernelInstance, type WorkerOption } from "./core/instance.ts";
+import { createKernelOn } from "./core/create-kernel.ts";
+import type { CreateKernelOptions, KernelHandle, KernelInstance, WorkerOption } from "./core/instance.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule, type BytesSource, type KernelSource, type LoadOptions } from "./core/load.ts";
 import type { WorkerKernel } from "./core/worker-host.ts";
 import { distroFetcher, type FetchDistroOptions } from "./node/distro-fetch.ts";
@@ -69,7 +70,9 @@ export function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promise<Uin
  * Rejects with a DistroFetchError (`offline` when the network failed and
  * nothing usable was cached). The SDK never downloads anything else.
  */
-export const fetchDistro: (name: string, opts?: FetchDistroOptions) => Promise<string> = distroFetcher(new URL("..", import.meta.url));
+// String(): a bundler that sees new URL("..", import.meta.url) takes ".." for an asset to
+// emit, and Turbopack (Next.js) fails the build when it cannot resolve it.
+export const fetchDistro: (name: string, opts?: FetchDistroOptions) => Promise<string> = distroFetcher(new URL("..", String(import.meta.url)));
 
 /**
  * Load, compile and boot a kernel (default: the bundled one, which boots

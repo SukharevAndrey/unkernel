@@ -67,6 +67,18 @@ export function ghosttyScenarios(base) {
 			await page.evaluate("window.refuseCopy = false");
 			await page.click("#toast-action");
 			assert.deepEqual(await page.evaluate("copies"), ["console", "second shell", "retry"]);
+
+			// Returning focus or dispatching a click from script cannot renew permission.
+			await page.click("#term");
+			await page.evaluate(`(() => {
+				document.activeElement.blur();
+				KW.term.focus();
+				document.getElementById("term").click();
+			})()`);
+			await page.waitFor("document.getElementById('term').contains(document.activeElement)", "console refocused");
+			await shell(page, 0, copyCommand("refocused"));
+			await page.waitFor(copyOffer, "refocused console needs a fresh gesture");
+			assert.deepEqual(await page.evaluate("copies"), ["console", "second shell", "retry"]);
 		},
 
 		async "term-copy-resume"(page) {

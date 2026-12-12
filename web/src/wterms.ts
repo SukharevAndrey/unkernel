@@ -115,16 +115,32 @@ const COPY_INPUT_MS = 3000;
  * (clear the clipboard) is ignored.
  */
 export function clipboardFor(el: HTMLElement, n: number): (text: string) => void {
+	// A pointer press may start a touch scroll. Wait for a real click and
+	// discard the gesture when focus leaves, even if the tab is reselected.
 	let input = -Infinity;
-	const mark = () => { input = performance.now(); };
-	for (const type of ["keydown", "pointerdown", "pointerup"]) el.addEventListener(type, mark, true);
+	const mark = (e: Event) => { if (e.isTrusted) input = performance.now(); };
+	el.addEventListener("keydown", mark, true);
+	el.addEventListener("click", mark, true);
+	el.addEventListener("focusout", () => { input = -Infinity; });
+
 	return (text) => {
 		if (!text) return;
-		if (!navigator.clipboard?.writeText || !isSecureContext) { KW.ui?.toast("No clipboard here (plain http): the program's copy is lost"); return; }
+		if (!isSecureContext || !navigator.clipboard?.writeText) {
+			KW.ui?.toast("Clipboard unavailable here");
+			return;
+		}
+
 		const focused = document.hasFocus() && el.contains(document.activeElement);
-		const offer = () => KW.ui?.toast(`Copy text from ${focused ? "this terminal" : `terminal ${n}`}?`, { action: "Copy", run: () => void navigator.clipboard.writeText(text).catch(() => KW.ui?.toast("The clipboard refused the text")), ms: 10000 });
+		const offer = () => {
+			const source = focused ? "this terminal" : `terminal ${n}`;
+			KW.ui?.toast(`Copy text from ${source}?`, {
+				action: "Copy",
+				run: () => void navigator.clipboard.writeText(text).catch(() => KW.ui?.toast("The clipboard refused the text")),
+				ms: 10000,
+			});
+		};
 		if (!focused || performance.now() - input > COPY_INPUT_MS) offer();
-		else navigator.clipboard.writeText(text).catch(offer);
+		else void navigator.clipboard.writeText(text).catch(offer);
 	};
 }
 
@@ -492,13 +508,11 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 		}
 		t.core = core;
 		let term: WTerm;
-		const copyOut = clipboardFor(el, n);
-		let canCopy = true;
 		try {
 			term = t.term = new WTerm(el, {
 				...TERM_OPTIONS,
 				core,
-				onClipboardWrite: (text) => { if (canCopy) copyOut(text); },
+				onClipboardWrite: core ? clipboardFor(el, n) : undefined,
 				onData: (d) => input(t, KW.ui ? KW.ui.applyCtrl(d) : d),
 				onBinary: (d) => input(t, d),
 				onResize: (cols, rows) => { const px = pixels(t); t.session?.resize(cols, rows, px.x, px.y); },
@@ -547,7 +561,7 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 				try {
 					s = await vm.attach(attach, size);
 					// Only a guest and SDK with a known replay boundary can suppress old copies.
-					canCopy = "replayBytes" in s && typeof s.replayBytes === "number";
+					if (!("replayBytes" in s) || typeof s.replayBytes !== "number") term.onClipboardWrite = null;
 				} catch (e) {
 					// Gone (kwtty hung it up, or the guest cannot reattach): a tty N terminal gets a new shell.
 					if (!(e instanceof PtyError && e.code === "ENOENT") || !tty || t.gone) throw e;

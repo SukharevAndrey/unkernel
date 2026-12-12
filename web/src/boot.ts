@@ -617,7 +617,6 @@ export function start(core?: TerminalCore): void {
 	// wterm takes the row height from --term-row-height (it does not follow the font):
 	// setTermFont sets both. Its font probe then refits the grid.
 	setTermFont(termEl, cfg.fontSize);
-	const copyOut = clipboardFor(termEl, 0);
 	const term = new WTerm(termEl, {
 		...TERM_OPTIONS,
 		core,
@@ -2164,7 +2163,7 @@ export function start(core?: TerminalCore): void {
 			sayResumed(resumed.saved);
 		}
 		// A restored console has now drawn its saved screen. Only live OSC 52 writes may copy.
-		term.onClipboardWrite = copyOut;
+		if (core) term.onClipboardWrite = clipboardFor(termEl, 0);
 		const res = await vm.exited;
 		clearInterval(quiet);
 		unquiet(); // it ended before the screen was restored
